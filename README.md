@@ -12,24 +12,61 @@ Hands-on beginner lab: **Azure DNS → Network Watcher → Application Gateway**
 | Network Watcher | Network monitoring and troubleshooting | Check NSG allow/deny decisions and connectivity |
 | Application Gateway | Regional Layer 7 HTTP(S) load balancer | Route web requests to healthy backend servers |
 
-**Request flow:**
+### Complete architecture
 
-```text
-Browser
-  |  DNS: www.example.com -> gateway public IP
-  v
-Application Gateway (HTTP listener, port 80)
-  |  Request routing rule + backend health checks
-  +------------------------+
-  |                        |
-  v                        v
-vm1: Nginx               vm2: Nginx
-10.0.2.x                 10.0.2.x
-  +------------------------+
-           |
-     Web subnet / NSG
+```mermaid
+flowchart TB
+  U["User / Browser"]
+  DNS["Azure DNS zone: example.com"]
+  PIP["gatewayip: Static public IP"]
+  U -. DNS query .-> DNS
+  DNS -. Returns gateway IP .-> U
+  U -->|HTTP 80| PIP
+  subgraph RG["myrg — Central India"]
+    subgraph VNET["myvnet — 10.0.0.0/16"]
+      subgraph GS["gatewaysubnet — 10.0.1.0/24"]
+        AG["mygateway — Standard_v2"]
+      end
+      subgraph WS["websubnet — 10.0.2.0/24"]
+        NSG["webnsg — subnet security"]
+        VM1["vm1 — Private IP / Nginx"]
+        VM2["vm2 — Private IP / Nginx"]
+        NSG --> VM1
+        NSG --> VM2
+      end
+      AG -->|HTTP 80| NSG
+    end
+    NAT["mynat — NAT Gateway"]
+    NP["natip — Public IP"]
+    NAT --> NP
+  end
+  PIP --> AG
+  VM1 -. Outbound .-> NAT
+  VM2 -. Outbound .-> NAT
+  NP --> INTERNET["Internet / Package repositories"]
+  NW["Network Watcher — Regional diagnostics"]
+  NW -. IP flow verify .-> NSG
+  classDef azure fill:#0078d4,color:#fff,stroke:#005a9e
+  classDef compute fill:#e1f5e5,color:#14532d,stroke:#16a34a
+  class DNS,PIP,AG,NAT,NP,NW azure
+  class VM1,VM2 compute
+```
 
-Network Watcher: inspect traffic allow/deny and effective NSG rules
+DNS resolves the address; HTTP traffic goes directly to the gateway public IP. NAT Gateway is outbound-only. Network Watcher is a diagnostic service, not an inline traffic hop.
+
+### Deployment flow
+
+```mermaid
+flowchart TD
+  A[Resource group] --> B[VNet and two subnets]
+  B --> C[DNS zone and records]
+  C --> D[NSG and private VMs]
+  D --> E[Network Watcher tests]
+  E --> F[NAT Gateway and Nginx]
+  F --> G[Application Gateway]
+  G --> H[Backend health and HTTP tests]
+  H --> I[Update DNS record]
+  I --> J[Review and delete lab resources]
 ```
 
 ## 2. Lab plan
@@ -72,9 +109,12 @@ az network vnet subnet list -g myrg --vnet-name myvnet -o table
 
 **Definition:** An Azure DNS zone stores public DNS records. An A record maps a name to IPv4; CNAME is an alias to another DNS name. Name servers (NS) identify the authoritative DNS service.
 
-```text
-www.example.com -> A record -> 20.10.10.10 (placeholder)
-app.example.com -> CNAME -> www.example.com
+```mermaid
+flowchart LR
+  C["Client / dig"] -->|Query app.example.com| D["Azure authoritative DNS"]
+  D --> R["CNAME: www.example.com"]
+  R --> A["A record: 20.10.10.10"]
+  A -. DNS answer .-> C
 ```
 
 **Portal:** Azure Portal → DNS zones → Create → open zone → Recordsets → Add.
@@ -121,9 +161,14 @@ dig @"$NS" app.example.com CNAME +short
 
 **Goal:** Demonstrate a permitted HTTP packet and a denied SSH packet using the NSG policy. Network Watcher IP flow verify checks NSG decisions, **not** whether the application is actually listening.
 
-```text
-Gateway subnet (10.0.1.0/24) --TCP 80--> webnsg --> vm1 / vm2  [ALLOW]
-External source               --TCP 22--> webnsg --> vm1        [DENY]
+```mermaid
+flowchart TD
+  A["Simulated packet"] --> B["IP flow verify"]
+  B --> C{"Effective NSG rules"}
+  C -->|Gateway subnet TCP 80| D["ALLOW: AllowGatewayHTTP"]
+  C -->|Internet source TCP 22| E["DENY: DenyAllInBound"]
+  D -. Evaluation only .-> V["vm1 private NIC"]
+  E -. Evaluation only .-> V
 ```
 
 ### Step 1 — Network security group
@@ -131,7 +176,7 @@ External source               --TCP 22--> webnsg --> vm1        [DENY]
 ```bash
 az network nsg create -g myrg -n webnsg
 
-# Permit backend HTTP only from the gateway subnet
+# Explicitly permit backend HTTP from the gateway subnet
 az network nsg rule create -g myrg --nsg-name webnsg \
   -n AllowGatewayHTTP --priority 100 --direction Inbound \
   --access Allow --protocol Tcp \
@@ -215,18 +260,18 @@ az network nic list-effective-nsg --ids "$NIC" -o json
 
 **Goal:** Send requests through one public IP to two private Nginx servers. A healthy backend answers; an unhealthy backend is removed from active routing.
 
-```text
-Public client
-    |
-    v
-gatewayip (static public IP)
-    |
-    v
-mygateway (Standard_v2 / port 80 / gatewaysubnet)
-    |
-    +--- health probe ---> vm1 private IP : 80
-    |
-    +--- health probe ---> vm2 private IP : 80
+```mermaid
+flowchart TD
+  U["Public client"] --> P["gatewayip"]
+  P --> L["HTTP listener :80"]
+  L --> R["Routing rule — priority 100"]
+  R --> S["Backend settings — HTTP :80"]
+  S --> B["Backend pool"]
+  B --> V1["vm1 / Nginx"]
+  B --> V2["vm2 / Nginx"]
+  H["Default health probe"] -. Checks HTTP .-> V1
+  H -. Checks HTTP .-> V2
+  H -. Health status .-> B
 ```
 
 ### Step 1 — Provide outbound internet to private VMs
@@ -316,6 +361,19 @@ for i in {1..10}; do curl -fsS "http://$GWIP"; echo; done
 
 ### Step 7 — Test failure and recovery
 
+```mermaid
+flowchart LR
+  A["HTTP request"] --> G["Application Gateway"]
+  G --> H{"Backend health"}
+  H -->|Unhealthy| X["vm1 — Nginx stopped"]
+  H -->|Healthy: route request| Y["vm2 — Nginx running"]
+  X -. Restart Nginx and pass probes .-> Z["vm1 returns to healthy pool"]
+  classDef bad fill:#fee2e2,color:#991b1b,stroke:#dc2626
+  classDef good fill:#dcfce7,color:#14532d,stroke:#16a34a
+  class X bad
+  class Y,Z good
+```
+
 ```bash
 # Simulate vm1 application failure
 az vm run-command invoke -g myrg -n vm1 \
@@ -336,6 +394,22 @@ az network application-gateway show-backend-health \
 ```
 
 ### Step 8 — Join DNS and Application Gateway
+
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant D as Azure DNS
+  participant G as Application Gateway
+  participant V as Healthy Nginx VM
+  C->>D: Query www.example.com
+  D-->>C: Gateway public IP
+  C->>G: HTTP GET /
+  G->>V: Forward HTTP request
+  V-->>G: HTTP 200 Welcome page
+  G-->>C: HTTP 200 response
+```
+
+For this undelegated demo zone, query Azure DNS directly and use curl --resolve as shown below.
 
 Replace the placeholder DNS A record with the gateway's actual public IP.
 
