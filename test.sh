@@ -3,10 +3,16 @@ set -eu
 cd "$(dirname "$0")"
 # Keep simulated commands inside this process, even when Azure CLI is installed.
 export RG=myrg REGION=centralindia ZONE=example.com
-unset EXISTS TAG HTTP_FLOW RECORD PAGE
+unset WATCHER VM_COUNT EXISTS TAG HTTP_FLOW RECORD PAGE
 az() {
   case "$*" in
     'group exists '*) echo "${EXISTS:-false}" ;;
+    'group show '*'--query location '*) echo centralindia ;;
+    'network vnet subnet show '*) return 0 ;;
+    'vm list '*) echo "${VM_COUNT:-0}" ;;
+    'network watcher list '*) echo "${WATCHER:-}" ;;
+    'network watcher configure --resource-group myrg --locations centralindia --enabled true -o none')
+      [[ -z ${WATCHER:-} ]] || return 1 ;;
     'group show '*) echo "${TAG:-azure-networking-lab-v1}" ;;
     'network public-ip show '*) echo 192.0.2.1 ;;
     'network dns record-set a show '*) echo "${RECORD:-192.0.2.1}" ;;
@@ -15,7 +21,7 @@ az() {
     *test-ip-flow*10.0.2.4:80*) echo "${HTTP_FLOW:-Allow}" ;;
     *test-ip-flow*10.0.2.4:22*) echo Deny ;;
     *show-backend-health*) echo 2 ;;
-    *' create '*|*' configure '*|*' add-record '*|*' set-record '*|'account show '*) return 0 ;;
+    *' create '*|*' add-record '*|*' set-record '*|'account show '*) return 0 ;;
     *) echo "Unexpected CLI command $*" >&2; return 1 ;;
   esac
 }
@@ -41,6 +47,10 @@ expect_failure() {
 }
 
 run_lab deploy >/dev/null
+run_lab resume >/dev/null
+WATCHER=regional run_lab resume >/dev/null
+VM_COUNT=1 expect_failure 'no VMs' resume
+TAG=other expect_failure 'Missing lab tag' resume
 EXISTS=true expect_failure 'Cannot create myrg' deploy
 HTTP_FLOW=Deny expect_failure 'Port 80 expected Allow' verify
 RECORD=192.0.2.9 expect_failure 'DNS record differs' verify

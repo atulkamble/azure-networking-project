@@ -36,7 +36,28 @@ deploy() {
     --subnet-name appgwsubnet --subnet-prefixes 10.0.1.0/24
   create network vnet subnet create --vnet-name myvnet -n websubnet --address-prefixes 10.0.2.0/24 \
     --network-security-group webnsg --nat-gateway mynat
-  az network watcher configure --locations "$region" --enabled true -o none
+  finish_deployment
+}
+
+# Resume only at the checkpoint after network creation and before VM creation.
+resume() {
+  check_group
+  [[ $(az group show -n "$rg" --query location -o tsv) == "$region" ]] || die "Check REGION for $rg"
+  az network vnet subnet show -g "$rg" --vnet-name myvnet -n websubnet -o none
+  [[ $(az vm list -g "$rg" --query 'length(@)' -o tsv) == 0 ]] || die "Resume requires a lab with no VMs."
+  finish_deployment
+}
+
+finish_deployment() {
+  local config
+  config="$(dirname "${BASH_SOURCE[0]}")/cloud-init.yaml"
+  [[ -s $config ]] || die "Missing cloud-init.yaml"
+  echo "Checking Network Watcher in $region"
+  local watcher
+  watcher=$(az network watcher list --query "[?location=='$region'].name | [0]" -o tsv)
+  if [[ -z $watcher ]]; then
+    az network watcher configure --resource-group "$rg" --locations "$region" --enabled true -o none
+  fi
   for i in 1 2; do
     echo "Creating vm$i"
     create vm create -n "vm$i" --image Ubuntu2204 --size "${VM_SIZE:-Standard_B1s}" \
@@ -90,13 +111,14 @@ verify() {
 }
 
 case ${1:-} in
-  deploy|verify|cleanup)
+  deploy|resume|verify|cleanup)
     command -v az >/dev/null || die "Open Azure Cloud Shell in Bash, or run bash test.sh demo offline."
     az account show --query '[name,id]' -o tsv ;;
-  *) die "Usage: bash lab.sh deploy|verify|cleanup" ;;
+  *) die "Usage: bash lab.sh deploy|resume|verify|cleanup" ;;
 esac
 case $1 in
   deploy) deploy ;;
+  resume) resume ;;
   verify) verify ;;
   cleanup)
     check_group

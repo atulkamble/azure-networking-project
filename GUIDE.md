@@ -71,6 +71,19 @@ az vm run-command invoke -g "$RG" -n vm1 --command-id RunShellScript \
 
 ## Troubleshooting
 
+### Network Watcher stopped deployment before vm1
+
+If you saw `'--resource-group' required when enabling new regions` after network creation, keep the same subscription and settings. From the repository directory run
+
+```bash
+git pull --ff-only
+bash lab.sh resume
+```
+
+Use this only for the tagged lab that stopped at Network Watcher. The script checks the region, web subnet and absence of VMs before continuing. It reuses the network and any existing regional watcher. A new watcher goes into the lab group. Remaining resources incur charges. Run `bash lab.sh cleanup` when finished or if abandoning the lab.
+
+### Other issues
+
 | Symptom | Next step |
 | --- | --- |
 | Group already exists | Choose a fresh `RG` for deployment. For an existing lab, use `verify`. |
