@@ -8,7 +8,7 @@ Run these commands from the project directory after deployment. If you reopen Cl
 
 ```mermaid
 flowchart TD
-    Client[Browser] -. DNS lookup when delegated .-> DNS[Azure DNS]
+    Client[Browser] -. DNS lookup when delegated .-> DNS[Route 53 or delegated Azure DNS]
     DNS -. Gateway public IP .-> Client
     Client -->|HTTP 80| GW[Static public IP gatewayip]
     subgraph VNet["myvnet · 10.0.0.0/16"]
@@ -30,6 +30,31 @@ flowchart TD
 ```
 
 Application Gateway sends requests to healthy backends. The web subnet allows inbound TCP port 80 from the gateway subnet and denies other inbound traffic. NAT Gateway gives the VMs outbound internet access for package installation. Network Watcher evaluates traffic rules without forwarding requests.
+
+## Route 53 and Azure DNS
+
+The browser asks a resolver for the gateway address. After resolution the browser connects directly to Azure Application Gateway. DNS providers never forward the HTTP request. Both exercises share `gatewayip`, the same backend pool and the same two VMs.
+
+| Feature | AWS Route 53 | Azure DNS |
+| --- | --- | --- |
+| Zone in this project | Existing public `atulkamble.in` | Lab creates `example.com` for practice |
+| A record | `azure.atulkamble.in` → gateway IPv4 | `www.example.com` → same IPv4 |
+| CNAME | `app.atulkamble.in` → `azure.atulkamble.in` | `app.example.com` → `www.example.com` |
+| Public resolution | Registrar must delegate to the hosted zone’s nameservers | Requires delegation of a domain you own. The lab uses a local curl override instead. |
+| Routing | Simple records here. Route 53 also offers weighted, latency and failover policies. | Azure DNS hosts records. Azure Traffic Manager adds DNS-based traffic routing and endpoint monitoring. |
+| Charges | Hosted zones and applicable queries | Hosted zones and queries |
+| Removal | Separate AWS change preserves the hosted zone | Deleting the lab resource group removes the practice zone |
+
+Keep the existing NS and SOA records. Setting `ZONE=atulkamble.in` alone would create a separate Azure zone without changing public delegation. An alternative Azure exercise is to delegate a distinct child zone from Route 53 to the Azure DNS nameservers. Avoid delegating the same name used for the A record.
+
+### Route 53 checks and recovery
+
+Use [the same deployment steps](README.md#quick-start). AWS permissions include `route53:ListHostedZonesByName`, `route53:GetHostedZone`, `route53:ChangeResourceRecordSets` and `route53:GetChange`. Limit changes to your chosen zone and lab records. Use a local AWS profile or SSO. Keep credentials out of Git.
+
+- Publication checks the gateway page and compares the public NS response from Cloudflare's resolver with the AWS nameserver set. A mismatch, private zone, or duplicate matching public zones stops publication.
+- The script creates an A record, a CNAME and a TXT marker at `_azure-lab.azure.atulkamble.in` in one batch with a 300-second TTL. It uses CREATE to prevent overwrites. An existing wildcard can be shadowed by these explicit names.
+- If the change waiter times out, check the change ID in Route 53 before retrying. A successful change may still be cached locally as a missing name. Retry verification later.
+- Removal requires all three records to match the original IP, TTL and values. If they changed or Azure was already deleted, inspect the hosted zone in AWS and manually remove only confirmed lab records. A stale A record may send traffic to a future owner of the IP.
 
 ## Verify the deployment
 

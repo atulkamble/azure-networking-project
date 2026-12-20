@@ -63,4 +63,37 @@ expect_failure 'Nothing deleted' cleanup <<< 'az group wait --name myrg --delete
 expect_failure 'Cancelled' cleanup </dev/null
 EXISTS=true expect_failure 'Deletion not confirmed' cleanup <<< myrg
 [[ $(run_lab cleanup <<< myrg) == *'Simulated deletion'*'Deleted myrg.'* ]]
-echo 'All offline checks passed.'
+
+# No calls to AWS, public DNS or Azure during these tests.
+aws() {
+  case "$1 $2" in
+    'sts get-caller-identity') echo test ;;
+    'route53 list-hosted-zones-by-name') echo '{"HostedZones":[{"Name":"example.org.","Config":{"PrivateZone":false},"Id":"/hostedzone/Z1"}]}' ;;
+    'route53 get-hosted-zone') echo '{"DelegationSet":{"NameServers":["ns.example.org"]}}' ;;
+    'route53 change-resource-record-sets')
+      jq -e --arg op "$expected_op" '
+        (.Changes|length)==3 and all(.Changes[]; .Action==$op and .ResourceRecordSet.TTL==300)
+        and [.Changes[].ResourceRecordSet.Name]==["azure.example.org.","app.example.org.","_azure-lab.azure.example.org."]
+        and [.Changes[].ResourceRecordSet.ResourceRecords[0].Value]==["192.0.2.1","azure.example.org.","\"azure-networking-lab-v1 192.0.2.1\""]
+      ' <<< "$6" >/dev/null || return 1
+      echo /change/C1 ;;
+    'route53 wait') [[ $5 == /change/C1 ]] ;;
+    *) return 1 ;;
+  esac
+}
+dig() {
+  if [[ $2 == NS ]]; then echo "${server:-ns.example.org}."
+  else echo "${address:-192.0.2.1}"; fi
+}
+dns_lab() ( DOMAIN=example.org; source ./route53.sh "$@" )
+if command -v jq >/dev/null; then
+  expected_op=CREATE dns_lab publish <<< 'CREATE example.org' >/dev/null
+  expected_op=DELETE dns_lab remove <<< 'DELETE example.org' >/dev/null
+  if server=wrong dns_lab publish <<< 'CREATE example.org' &>/dev/null; then exit 1; fi
+  if expected_op=DELETE dns_lab remove <<< wrong &>/dev/null; then exit 1; fi
+else
+  echo "Install jq to include Route 53 change tests."
+fi
+dns_lab verify >/dev/null
+if address=192.0.2.9 dns_lab verify &>/dev/null; then exit 1; fi
+echo 'Offline checks passed.'

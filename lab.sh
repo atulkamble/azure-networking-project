@@ -127,6 +127,7 @@ case $1 in
   cleanup)
     check_group
     az resource list -g "$rg" -o table
+    echo "If you published Route 53 records, remove them with bash route53.sh remove before releasing this IP."
     echo "WARNING: This deletes the entire group $rg and all resources listed above."
     echo "Enter only the group name below. Any other input cancels. Do not paste a shell command."
     IFS= read -r -p "Type $rg and press Enter: " answer || die "Cancelled. No deletion requested."

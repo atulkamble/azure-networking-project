@@ -1,4 +1,4 @@
-# Azure Networking Project
+# Azure Networking Project with AWS Route 53
 
 How can one public web address serve pages from two private machines? In this lab, Azure Application Gateway receives each request and forwards it to a healthy Nginx web server.
 
@@ -7,6 +7,16 @@ How can one public web address serve pages from two private machines? In this la
 Browser → Public gateway ─┤
                           └── vm2 (10.0.2.5)
 ```
+
+**One deployment, two DNS exercises.** Azure DNS hosts the practice zone. If you manage a public Route 53 domain, use the same gateway for real browser traffic in step 4. No second deployment is needed.
+
+| Task | AWS | Azure equivalent |
+| --- | --- | --- |
+| Host public DNS records | Route 53 public hosted zone | Azure DNS public zone |
+| Route HTTP to healthy servers | Application Load Balancer | Application Gateway |
+| Run Linux servers | EC2 | Azure Virtual Machines |
+
+[Compare DNS records, routing, charges and cleanup](GUIDE.md#route-53-and-azure-dns).
 
 ## Quick start
 
@@ -72,7 +82,40 @@ for i in {1..5}; do curl -fsS --max-time 10 "http://$ip/"; done
 
 The same server may answer more than once. Run `bash lab.sh verify` to check both servers again. The demo domain `example.com` stays under its existing owner’s control. [Inspect the lab DNS records](GUIDE.md#inspect-dns-and-send-a-request) to see the address you configured.
 
+#### Optional public website on AWS Route 53
+
+Continue in this repository **after both Azure backends are healthy**. If you already deployed successfully, run `git pull --ff-only` and `bash lab.sh verify` with your original settings. Skip redeployment. For an incomplete lab, see [recovery steps](GUIDE.md#troubleshooting).
+
+Use a terminal with Azure CLI and AWS CLI signed in, plus `jq`, `dig` and `curl`. On macOS, install missing tools with `brew install awscli jq` if needed. Check `aws sts get-caller-identity` and use only a public domain you control. Leave `ZONE=example.com` for the Azure exercise.
+
+**Publish** the gateway IP in your existing AWS hosted zone. Replace the example domain if needed.
+
+```bash
+export DOMAIN=atulkamble.in
+bash route53.sh publish
+```
+
+Review the AWS account, hosted zone and three records. At the prompt type **CREATE atulkamble.in** for this example. Existing conflicting records stop the entire change. Public DNS queries may incur charges.
+
+**Test** both hostnames after DNS propagation.
+
+```bash
+bash route53.sh verify
+```
+
+Open `http://azure.atulkamble.in/` or `http://app.atulkamble.in/` using your own domain. Expect the same Nginx welcome page as the IP test. HTTPS requires a certificate and an HTTPS listener.
+
 ### 5. Clean up
+
+**If you published Route 53 records, remove them first.** Keep the same `RG`, `DOMAIN`, subscription and AWS profile. Run this while the gateway IP still exists.
+
+```bash
+bash route53.sh remove
+```
+
+Type **DELETE atulkamble.in** for this example after reviewing the proposed removal. Wait for success and at least 300 seconds for cached DNS answers to expire. If removal fails, [check the records](GUIDE.md#route-53-and-azure-dns) before releasing the IP.
+
+**Then remove Azure resources.** Start here if you skipped Route 53.
 
 ```bash
 bash lab.sh cleanup
