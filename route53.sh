@@ -2,7 +2,7 @@
 set -euo pipefail
 export AWS_PAGER=""
 rg=${RG:-myrg}
-domain=${DOMAIN:-atulkamble.in}
+readonly domain=atulkamble.in
 host=azure.$domain
 alias_name=app.$domain
 fail() { echo "$*" >&2; exit 1; }
@@ -11,7 +11,7 @@ case ${1:-} in
   publish|verify|remove) ;;
   *) fail "Usage: bash route53.sh publish|verify|remove" ;;
 esac
-[[ $domain =~ ^[a-z0-9-]+(\.[a-z0-9-]+)+$ ]] || fail "Use a lowercase domain without a trailing dot."
+[[ ${DOMAIN:-$domain} == "$domain" ]] || fail "This project only manages atulkamble.in. Unset DOMAIN to continue."
 [[ $(az group show -n "$rg" --query tags.lab -o tsv) == azure-networking-lab-v1 ]] || fail "Check the lab group."
 ip=$(az network public-ip show -g "$rg" -n gatewayip --query ipAddress -o tsv)
 [[ $ip =~ ^[0-9]+(\.[0-9]+){3}$ ]] || fail "Missing gateway IP."

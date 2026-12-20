@@ -2,7 +2,7 @@
 set -euo pipefail
 rg=${RG:-myrg}
 region=${REGION:-centralindia}
-zone=${ZONE:-example.com}
+readonly lab_host=azure.atulkamble.in
 tag=azure-networking-lab-v1
 
 die() { echo "$*" >&2; exit 1; }
@@ -72,12 +72,6 @@ finish_deployment() {
     --vnet-name myvnet --subnet appgwsubnet --public-ip-address gatewayip \
     --servers 10.0.2.4 10.0.2.5 --frontend-port 80 --http-settings-port 80 \
     --http-settings-protocol Http --priority 100
-  echo "Setting up DNS records in $zone"
-  create network dns zone create -n "$zone"
-  local ip
-  ip=$(gateway_ip)
-  create network dns record-set a add-record -z "$zone" -n www -a "$ip"
-  create network dns record-set cname set-record -z "$zone" -n app -c "www.$zone."
   verify
 }
 flow() {
@@ -89,13 +83,10 @@ flow() {
 }
 verify() {
   check_group
-  local ip record count body zones
-  zones=$(az network dns zone list -g "$rg" --query '[].name' -o tsv)
-  grep -Fxiq -- "$zone" <<< "$zones" || die "Missing DNS zone $zone in $rg. Check RG and ZONE. If deployment stopped early, resolve that error before running verify."
+  local ip count body
   ip=$(gateway_ip)
-  record=$(az network dns record-set a show -g "$rg" -z "$zone" -n www --query 'aRecords[0].ipv4Address' -o tsv)
-  [[ -n $ip && $record == "$ip" ]] || die "DNS record differs from gateway IP"
-  echo "1. DNS record: www.$zone points to gateway $ip"
+  [[ -n $ip ]] || die "Missing gateway IP. Finish deployment before verification."
+  echo "1. Testing $lab_host at $ip using a local DNS override."
   echo "2. Network Watcher: expect gateway HTTP (80) to pass and internet SSH (22) to be blocked."
   flow 80 10.0.1.10 Allow
   flow 22 8.8.8.8 Deny
@@ -109,7 +100,7 @@ verify() {
   done
   [[ $count == 2 ]] || die "Only $count healthy backends. Check Nginx, then run bash lab.sh verify."
   echo "4. HTTP: requesting the page through the gateway."
-  body=$(curl --noproxy '*' -fsS --max-time 20 --resolve "www.$zone:80:$ip" "http://www.$zone/")
+  body=$(curl --noproxy '*' -fsS --max-time 20 --resolve "$lab_host:80:$ip" "http://$lab_host/")
   [[ $body =~ ^Welcome\ to\ vm[12]$ ]] || die "Unexpected response: $body"
   echo "Both backends healthy. http://$ip/ returned $body"
 }

@@ -8,7 +8,7 @@ Run these commands from the project directory after deployment. If you reopen Cl
 
 ```mermaid
 flowchart TD
-    Client[Browser] -. DNS lookup when delegated .-> DNS[Route 53 or delegated Azure DNS]
+    Client[Browser] -. DNS lookup when delegated .-> DNS[Route 53 · atulkamble.in]
     DNS -. Gateway public IP .-> Client
     Client -->|HTTP 80| GW[Static public IP gatewayip]
     subgraph VNet["myvnet · 10.0.0.0/16"]
@@ -33,19 +33,18 @@ Application Gateway sends requests to healthy backends. The web subnet allows in
 
 ## Route 53 and Azure DNS
 
-The browser asks a resolver for the gateway address. After resolution the browser connects directly to Azure Application Gateway. DNS providers never forward the HTTP request. Both exercises share `gatewayip`, the same backend pool and the same two VMs.
+The browser asks a resolver for the gateway address. After resolution the browser connects directly to Azure Application Gateway. DNS providers never forward the HTTP request. Route 53 is the sole DNS provider. Azure DNS is included here for comparison only.
 
 | Feature | AWS Route 53 | Azure DNS |
 | --- | --- | --- |
-| Zone in this project | Existing public `atulkamble.in` | Lab creates `example.com` for practice |
-| A record | `azure.atulkamble.in` → gateway IPv4 | `www.example.com` → same IPv4 |
-| CNAME | `app.atulkamble.in` → `azure.atulkamble.in` | `app.example.com` → `www.example.com` |
-| Public resolution | Registrar must delegate to the hosted zone’s nameservers | Requires delegation of a domain you own. The lab uses a local curl override instead. |
+| Zone | Existing public `atulkamble.in` | Equivalent service would be an Azure public DNS zone |
+| A record | `azure.atulkamble.in` → gateway IPv4 | Equivalent A record set |
+| CNAME | `app.atulkamble.in` → `azure.atulkamble.in` | Equivalent CNAME record set |
+| Public resolution | Registrar delegates to AWS nameservers | Would require delegation to Azure nameservers |
 | Routing | Simple records here. Route 53 also offers weighted, latency and failover policies. | Azure DNS hosts records. Azure Traffic Manager adds DNS-based traffic routing and endpoint monitoring. |
 | Charges | Hosted zones and applicable queries | Hosted zones and queries |
-| Removal | Separate AWS change preserves the hosted zone | Deleting the lab resource group removes the practice zone |
 
-Keep the existing NS and SOA records. Setting `ZONE=atulkamble.in` alone would create a separate Azure zone without changing public delegation. An alternative Azure exercise is to delegate a distinct child zone from Route 53 to the Azure DNS nameservers. Avoid delegating the same name used for the A record.
+The scripts leave the zone apex, NS and SOA records unchanged. No Azure DNS zone is provisioned.
 
 ### Route 53 checks and recovery
 
@@ -62,22 +61,20 @@ Run `bash lab.sh verify` to repeat these checks without recreating resources.
 
 | Check | Expected result |
 | --- | --- |
-| Azure DNS | The first IPv4 address for `www` matches `gatewayip` |
+| Gateway | curl uses the gateway IP for `azure.atulkamble.in` before publication |
 | Network Watcher on vm1 | HTTP from `10.0.1.10` is allowed and SSH from `8.8.8.8` is denied |
 | Gateway health | Both backend IPs report `Healthy` |
 | HTTP request | The page returns `Welcome to vm1` or `Welcome to vm2` |
 
 ### Inspect DNS and send a request
 
-`example.com` is a reserved demonstration domain. Creating a zone in Azure does not change its public DNS. Inspect the `www` A record and the `app` CNAME pointing to `www`, then use curl to direct just this request to the gateway.
+After publication, check both records and test the website through public DNS.
 
 ```bash
-az network dns record-set list -g "$RG" -z "$ZONE" -o table
-ip=$(az network public-ip show -g "$RG" -n gatewayip --query ipAddress -o tsv)
-curl --noproxy '*' --resolve "www.$ZONE:80:$ip" "http://www.$ZONE/"
+dig +short azure.atulkamble.in A
+dig +short app.atulkamble.in CNAME
+bash route53.sh verify
 ```
-
-For public name resolution, use a domain you control and delegate it to the Azure zone's name servers. The script leaves registrar settings unchanged.
 
 ### Inspect backend health and security rules
 
@@ -111,7 +108,7 @@ Use this only for the tagged lab that stopped at Network Watcher. The script che
 
 If Azure rejected the size before creating vm1, you can change `VM_SIZE` and run `bash lab.sh resume` in the same region with the original settings. If switching regions, [clean up](#clean-up) the previous group first or use an unused name. A separate group leaves the old resources billable.
 
-After confirmed deletion, follow [step 3](README.md#3-deploy-in-azure) for a fresh deployment. The example explicitly selects East US and Standard_B2s. Without environment variables the script still defaults to Central India and Standard_B1s. A missing DNS zone after a failed VM deployment is expected. Resolve the VM error first.
+After confirmed deletion, follow [step 3](README.md#3-deploy-in-azure) for a fresh deployment. The example explicitly selects East US and Standard_B2s. Without environment variables the script still defaults to Central India and Standard_B1s.
 
 ### Other issues
 
@@ -124,6 +121,8 @@ After confirmed deletion, follow [step 3](README.md#3-deploy-in-azure) for a fre
 | Missing lab tag | Check your subscription and `RG`. The script requires the group tag `lab=azure-networking-lab-v1` for verification and cleanup. |
 
 ## Clean up
+
+If published, run `bash route53.sh remove` first. Confirm removal and wait at least 300 seconds before releasing the gateway IP.
 
 Run this command by itself in the project folder with the original subscription and group selected.
 

@@ -1,4 +1,4 @@
-# Azure Networking Project with AWS Route 53
+# Azure Networking for atulkamble.in
 
 How can one public web address serve pages from two private machines? In this lab, Azure Application Gateway receives each request and forwards it to a healthy Nginx web server.
 
@@ -8,7 +8,7 @@ Browser → Public gateway ─┤
                           └── vm2 (10.0.2.5)
 ```
 
-**One deployment, two DNS exercises.** Azure DNS hosts the practice zone. If you manage a public Route 53 domain, use the same gateway for real browser traffic in step 4. No second deployment is needed.
+**One domain, one DNS provider.** Route 53 hosts `atulkamble.in`. This project publishes `azure.atulkamble.in` and `app.atulkamble.in` to the same Azure gateway. It leaves the root domain unchanged. Azure DNS appears only in the comparison.
 
 | Task | AWS | Azure equivalent |
 | --- | --- | --- |
@@ -43,7 +43,7 @@ Read the four numbered checks. The demo uses simulated responses. The sample IP 
 
 | Check | What to look for | What it means |
 | --- | --- | --- |
-| 1. DNS | `www.example.com` points to the gateway | An A record connects a name to an IPv4 address. |
+| 1. Gateway | `azure.atulkamble.in` uses a simulated IP | A local override lets you test before publishing DNS. |
 | 2. Network Watcher | Port 80 shows `Allow` and 22 shows `Deny` | The subnet rules allow web traffic from the gateway and block the simulated SSH request. |
 | 3. Application Gateway | Both servers are healthy | Either server can receive a request. |
 | 4. HTTP | `Welcome to vm2` | The page tells you which server answered. |
@@ -60,14 +60,14 @@ In Azure Cloud Shell, repeat step 1 if you switched terminals. Check which subsc
 az account show --query '{Subscription:name, ID:id}' -o table
 ```
 
-You need quota for two VMs and permission to create resource groups, networking resources, DNS zones and VMs, and enable Network Watcher. Choose an unused group name. Keep the group exclusively for this lab.
+You need quota for two VMs and permission to create resource groups, networking resources and VMs, and enable Network Watcher. Choose an unused group name. Keep the group exclusively for this lab.
 
 ```bash
-export RG=myrg REGION=eastus ZONE=example.com VM_SIZE=Standard_B2s
+export RG=myrg REGION=eastus VM_SIZE=Standard_B2s
 bash lab.sh deploy
 ```
 
-Deployment runs verification automatically. Wait for all four checks. Skip `verify` if deployment stopped before DNS setup. If a step fails, see [troubleshooting](GUIDE.md#troubleshooting). Check for billable resources before leaving.
+Deployment runs verification automatically. Wait for all four checks. Skip `verify` if deployment stopped before gateway creation. If a step fails, see [troubleshooting](GUIDE.md#troubleshooting). Check for billable resources before leaving.
 
 ### 4. Try the website
 
@@ -80,22 +80,21 @@ ip=$(az network public-ip show -g "$RG" -n gatewayip --query ipAddress -o tsv)
 for i in {1..5}; do curl -fsS --max-time 10 "http://$ip/"; done
 ```
 
-The same server may answer more than once. Run `bash lab.sh verify` to check both servers again. The demo domain `example.com` stays under its existing owner’s control. [Inspect the lab DNS records](GUIDE.md#inspect-dns-and-send-a-request) to see the address you configured.
+The same server may answer more than once. Run `bash lab.sh verify` to check both servers again. Check public DNS separately after publication.
 
-#### Optional public website on AWS Route 53
+#### Publish atulkamble.in subdomains on AWS Route 53
 
 Continue in this repository **after both Azure backends are healthy**. If you already deployed successfully, run `git pull --ff-only` and `bash lab.sh verify` with your original settings. Skip redeployment. For an incomplete lab, see [recovery steps](GUIDE.md#troubleshooting).
 
-Use a terminal with Azure CLI and AWS CLI signed in, plus `jq`, `dig` and `curl`. On macOS, install missing tools with `brew install awscli jq` if needed. Check `aws sts get-caller-identity` and use only a public domain you control. Leave `ZONE=example.com` for the Azure exercise.
+Use a terminal with Azure CLI and AWS CLI signed in, plus `jq`, `dig` and `curl`. On macOS, install missing tools with `brew install awscli jq` if needed. Check `aws sts get-caller-identity` and confirm the account manages the public `atulkamble.in` zone. If upgrading from a previous version, run `unset DOMAIN ZONE`. Existing Azure DNS resources are left untouched until group cleanup.
 
-**Publish** the gateway IP in your existing AWS hosted zone. Replace the example domain if needed.
+**Publish** the gateway IP in the existing `atulkamble.in` hosted zone.
 
 ```bash
-export DOMAIN=atulkamble.in
 bash route53.sh publish
 ```
 
-Review the AWS account, hosted zone and three records. At the prompt type **CREATE atulkamble.in** for this example. Existing conflicting records stop the entire change. Public DNS queries may incur charges.
+Review the AWS account, hosted zone and three records. At the prompt type **CREATE atulkamble.in**. Existing conflicting records stop the entire change. Public DNS queries may incur charges.
 
 **Test** both hostnames after DNS propagation.
 
@@ -103,17 +102,17 @@ Review the AWS account, hosted zone and three records. At the prompt type **CREA
 bash route53.sh verify
 ```
 
-Open `http://azure.atulkamble.in/` or `http://app.atulkamble.in/` using your own domain. Expect the same Nginx welcome page as the IP test. HTTPS requires a certificate and an HTTPS listener.
+Open `http://azure.atulkamble.in/` or `http://app.atulkamble.in/`. Expect the same Nginx welcome page as the IP test. HTTPS requires a certificate and an HTTPS listener.
 
 ### 5. Clean up
 
-**If you published Route 53 records, remove them first.** Keep the same `RG`, `DOMAIN`, subscription and AWS profile. Run this while the gateway IP still exists.
+**If you published Route 53 records, remove them first.** Keep the same `RG`, subscription and AWS profile. Run this while the gateway IP still exists.
 
 ```bash
 bash route53.sh remove
 ```
 
-Type **DELETE atulkamble.in** for this example after reviewing the proposed removal. Wait for success and at least 300 seconds for cached DNS answers to expire. If removal fails, [check the records](GUIDE.md#route-53-and-azure-dns) before releasing the IP.
+Type **DELETE atulkamble.in** after reviewing the proposed removal. Wait for success and at least 300 seconds for cached DNS answers to expire. If removal fails, [check the records](GUIDE.md#route-53-and-azure-dns) before releasing the IP.
 
 **Then remove Azure resources.** Start here if you skipped Route 53.
 
