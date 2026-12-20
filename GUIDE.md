@@ -1,35 +1,89 @@
-# Azure networking reference
+# Inside the atulkamble.in lab
 
-[Return to the practice steps](README.md#quick-start)
-
-Run these commands from the project directory after deployment. If you reopen Cloud Shell, select the same subscription and restore the variables from step 3.
+[Run the six steps](README.md#quick-start) · [Troubleshooting](#troubleshooting) · [Clean up](#clean-up)
 
 ## How traffic flows
 
+### Azure network layout
+
 ```mermaid
-flowchart TD
-    Client[Browser] -. DNS lookup when delegated .-> DNS[Route 53 · atulkamble.in]
-    DNS -. Gateway public IP .-> Client
-    Client -->|HTTP 80| GW[Static public IP gatewayip]
+flowchart TB
+    User["Browser after DNS lookup"] -->|"HTTP 80"| IP["gatewayip · Static public IP"]
     subgraph VNet["myvnet · 10.0.0.0/16"]
-        subgraph Gateway["appgwsubnet · 10.0.1.0/24"]
-            AG[mygateway · Standard_v2]
+        subgraph Front["appgwsubnet · 10.0.1.0/24"]
+            GW["mygateway · Application Gateway<br/>Standard_v2 · Capacity 2"]
         end
-        subgraph Web["websubnet · 10.0.2.0/24"]
-            NSG[webnsg]
-            NSG --> VM1[vm1 · 10.0.2.4]
-            NSG --> VM2[vm2 · 10.0.2.5]
+        subgraph Back["websubnet · 10.0.2.0/24"]
+            V1["vm1 · Nginx<br/>10.0.2.4"]
+            V2["vm2 · Nginx<br/>10.0.2.5"]
+            NSG["webnsg · Subnet security rules"]
         end
-        AG -->|HTTP 80| NSG
+        GW -->|"HTTP and probes"| V1
+        GW -->|"HTTP and probes"| V2
+        NSG -. "applies to" .-> V1
+        NSG -. "applies to" .-> V2
     end
-    GW --> AG
-    VM1 --> NAT[mynat · natip]
-    VM2 --> NAT
-    NAT -->|Outbound| Packages[Ubuntu package repositories]
-    Watcher[Network Watcher] -. IP flow verification .-> VM1
+    IP --> GW
+    NW["Network Watcher"] -. "checks vm1 rules" .-> V1
+    V1 -->|"Outbound"| NAT["mynat · NAT Gateway<br/>Public IP · natip"]
+    V2 -->|"Outbound"| NAT
+    NAT --> Repo["Ubuntu package repositories"]
+    classDef ingress fill:#e2f1ff,stroke:#1672bf,color:#083b69
+    classDef backend fill:#e0f5eb,stroke:#178257,color:#084c33
+    classDef policy fill:#f0eaff,stroke:#7658b7,color:#40236d
+    class GW,IP ingress
+    class V1,V2 backend
+    class NSG,NW policy
 ```
 
-Application Gateway sends requests to healthy backends. The web subnet allows inbound TCP port 80 from the gateway subnet and denies other inbound traffic. NAT Gateway gives the VMs outbound internet access for package installation. Network Watcher evaluates traffic rules without forwarding requests.
+- **Inbound traffic** uses `gatewayip`. The two VMs have private IPs. The gateway probes each server and forwards requests to healthy servers.
+- **Outbound traffic** uses `natip`. During first boot, [cloud-init](cloud-init.yaml) downloads Nginx through NAT Gateway. DNS must point to `gatewayip`.
+- **Dotted lines** show security rules and diagnostics. The network security group (NSG) allows TCP port 80 from the gateway subnet at priority 100 and denies other inbound traffic at priority 200. Network Watcher simulates the rule decisions on vm1.
+
+### One request from lookup to response
+
+```mermaid
+sequenceDiagram
+    participant B as Browser
+    participant R as Resolver
+    participant D as AWS Route 53
+    participant G as Azure gateway
+    participant V as Healthy VM
+    B->>R: Look up app.atulkamble.in
+    opt Records missing from cache
+        R->>D: Resolve app and its target
+        D-->>R: CNAME to azure.atulkamble.in and A record
+    end
+    R-->>B: Gateway IPv4 address
+    B->>G: HTTP GET / on port 80
+    G->>V: Forward request
+    V-->>G: Welcome to vm1 or vm2
+    G-->>B: HTTP 200 and page
+```
+
+The resolver can reuse cached records. The gateway chooses a backend for the request. A DNS lookup never selects a VM.
+
+### Deployment and recovery
+
+```mermaid
+flowchart TD
+    Start["Check accounts and settings"] --> State{"Azure lab state"}
+    State -->|New group| Deploy["lab.sh deploy"]
+    State -->|Network ready and no VMs| Resume["Fix the cause, then lab.sh resume"]
+    State -->|Complete| Verify["lab.sh verify"]
+    State -->|Other partial deployment| Stop["Inspect resources before retrying"]
+    Deploy --> Check{"Both backends healthy?"}
+    Resume --> Check
+    Verify --> Check
+    Check -->|No| Stop
+    Check -->|Yes| Publish["Publish Route 53 records once"]
+    Publish --> Test["Verify both public names"]
+    Test --> Remove["Remove lab DNS records"]
+    Remove --> Wait["Wait at least five minutes"]
+    Wait --> Delete["Delete Azure lab group"]
+```
+
+Already published? Go straight to [public verification](README.md#5-test-the-public-website). If you stop before publication, skip DNS removal after confirming no lab records exist.
 
 ## Route 53 and Azure DNS
 
@@ -102,7 +156,7 @@ git pull --ff-only
 bash lab.sh resume
 ```
 
-Use this only for the tagged lab that stopped at Network Watcher. The script checks the region, web subnet and absence of VMs before continuing. It reuses the network and any existing regional watcher. A new watcher goes into the lab group. Remaining resources incur charges. Run `bash lab.sh cleanup` when finished or if abandoning the lab.
+Use resume only when the lab network is complete and no VM exists. The script checks the region, web subnet and absence of VMs before continuing. It reuses the network and any existing regional watcher. A new watcher goes into the lab group. Remaining resources incur charges. Run `bash lab.sh cleanup` when finished or if abandoning the lab.
 
 ### Changing region after SkuNotAvailable
 
@@ -110,11 +164,22 @@ If Azure rejected the size before creating vm1, you can change `VM_SIZE` and run
 
 After confirmed deletion, follow [step 3](README.md#3-deploy-in-azure) for a fresh deployment. The example explicitly selects East US and Standard_B2s. Without environment variables the script still defaults to Central India and Standard_B1s.
 
+### Identify the failed step
+
+Restore the same subscription, AWS profile, `RG`, `REGION` and `VM_SIZE` from your deployment. Inspect the resources before choosing a recovery path.
+
+```bash
+az resource list -g "$RG" -o table
+az vm list -g "$RG" -o table
+```
+
+If only one VM exists, `resume` will stop. Inspect the failure and use [ordered cleanup](README.md#6-clean-up) before a fresh deployment. A failed Azure deployment can still incur charges.
+
 ### Other issues
 
 | Symptom | Next step |
 | --- | --- |
-| Group already exists | Choose a fresh `RG` for deployment. For an existing lab, use `verify`. |
+| Group already exists | Choose a fresh `RG` for deployment. For a completed lab, use `verify`. For a partial lab, follow the recovery diagram. |
 | VM size unavailable | Check regional quota and choose an available Ubuntu-compatible x64 `VM_SIZE`. Clean up any partial deployment before starting over. |
 | IP flow verification fails | Check Network Watcher in the VM region, VM status and the rules on `webnsg`. |
 | Fewer than two healthy backends | Check Nginx and NAT connectivity. Once initialization completes, rerun `bash lab.sh verify`. |

@@ -1,134 +1,129 @@
-# Azure Networking for atulkamble.in
+# Azure networking for atulkamble.in
 
-How can one public web address serve pages from two private machines? In this lab, Azure Application Gateway receives each request and forwards it to a healthy Nginx web server.
+Build a website served by two private Ubuntu machines. **AWS Route 53** tells the browser where to connect. **Azure Application Gateway** receives the request and chooses a healthy Nginx server. The page tells you which server answered.
 
-```text
-                          ┌── vm1 (10.0.2.4)
-Browser → Public gateway ─┤
-                          └── vm2 (10.0.2.5)
+[Start the lab](#quick-start) · [Network diagram](GUIDE.md#how-traffic-flows) · [Compare DNS services](GUIDE.md#route-53-and-azure-dns) · [Recover a failed deployment](GUIDE.md#troubleshooting) · [Clean up](#6-clean-up)
+
+## Architecture
+
+```mermaid
+flowchart TD
+    B["Browser"] -. "1 · Look up the hostname" .-> R["DNS resolver"]
+    R -. "Ask on a cache miss" .-> D["AWS Route 53<br/>atulkamble.in"]
+    D -. "DNS records" .-> R
+    R -. "2 · Return gateway IP" .-> B
+    B -->|"3 · HTTP on port 80"| G["Azure Application Gateway<br/>Static public IP"]
+    G -->|"4 · Select one healthy server"| A["vm1 · 10.0.2.4<br/>Welcome to vm1"]
+    G -->|"or"| C["vm2 · 10.0.2.5<br/>Welcome to vm2"]
+    classDef aws fill:#fff3da,stroke:#ba7100,color:#542e00
+    classDef azure fill:#e2f1ff,stroke:#1672bf,color:#083b69
+    classDef server fill:#e0f5eb,stroke:#178257,color:#084c33
+    class D aws
+    class G azure
+    class A,C server
 ```
 
-**One domain, one DNS provider.** Route 53 hosts `atulkamble.in`. This project publishes `azure.atulkamble.in` and `app.atulkamble.in` to the same Azure gateway. It leaves the root domain unchanged. Azure DNS appears only in the comparison.
-
-| Task | AWS | Azure equivalent |
-| --- | --- | --- |
-| Host public DNS records | Route 53 public hosted zone | Azure DNS public zone |
-| Route HTTP to healthy servers | Application Load Balancer | Application Gateway |
-| Run Linux servers | EC2 | Azure Virtual Machines |
-
-[Compare DNS records, routing, charges and cleanup](GUIDE.md#route-53-and-azure-dns).
+Dotted arrows show DNS lookups. Solid arrows show web requests. Both **azure.atulkamble.in** and **app.atulkamble.in** reach the same gateway. The root domain stays unchanged.
 
 ## Quick start
 
-**First time? Try steps 1 and 2 for free.** You only need Git and Bash. Steps 3–5 use Azure and incur charges, even if deployment stops early.
+**Practice for free** with steps 1 and 2. **Deploy live** with steps 3–6. Azure charges can start even if deployment fails. Route 53 charges may also apply. This lab uses public HTTP. Keep private data off the site.
 
-### 1. Get the code
+### 1. Get the project
 
-Use a Bash terminal or select **Bash** in [Azure Cloud Shell](https://shell.azure.com/). Run the commands in the same window.
+Open a terminal with Git and Bash. For a new checkout, run
 
 ```bash
 git clone https://github.com/atulkamble/azure-networking-project.git
 cd azure-networking-project
 ```
 
-### 2. Practice offline
+Already cloned it? Open the project folder and run `git pull --ff-only` instead. Stay in this folder for the rest of the lab.
 
-Predict which connection should pass. Should a web request from the gateway reach the server? Should a stranger on the internet be able to sign in over SSH?
+### 2. Practice offline
 
 ```bash
 bash test.sh demo
 ```
 
-Read the four numbered checks. The demo uses simulated responses. The sample IP address won’t open a website.
-
-| Check | What to look for | What it means |
-| --- | --- | --- |
-| 1. Gateway | `azure.atulkamble.in` uses a simulated IP | A local override lets you test before publishing DNS. |
-| 2. Network Watcher | Port 80 shows `Allow` and 22 shows `Deny` | The subnet rules allow web traffic from the gateway and block the simulated SSH request. |
-| 3. Application Gateway | Both servers are healthy | Either server can receive a request. |
-| 4. HTTP | `Welcome to vm2` | The page tells you which server answered. |
-
-**You can stop here.** The demo creates nothing to clean up.
+Predict which connection should pass. The simulated gateway can reach port 80. An internet SSH request to port 22 is denied. The demo ends with `Welcome to vm2`. Its sample URL is fictional. **You can stop here without cleanup.**
 
 ### 3. Deploy in Azure
 
-**Switching regions after a failed deployment?** [Clean up the previous lab](#5-clean-up) first if you want to reuse its group name. Changing `REGION` leaves existing resources in place. East US and Standard_B2s are examples. Check pricing and quota for your subscription. Capacity can change.
-
-In Azure Cloud Shell, repeat step 1 if you switched terminals. Check which subscription will be billed.
+Use one terminal with Azure CLI, AWS CLI, Bash, jq, dig and curl. On macOS install missing tools with Homebrew, for example `brew install azure-cli awscli jq`. Sign in with `az login` and your configured AWS profile or SSO. Verify both accounts before continuing.
 
 ```bash
 az account show --query '{Subscription:name, ID:id}' -o table
+aws sts get-caller-identity --query Account --output text
 ```
 
-You need quota for two VMs and permission to create resource groups, networking resources and VMs, and enable Network Watcher. Choose an unused group name. Keep the group exclusively for this lab.
+You need quota for two VMs, permissions to create the resource group, network and VMs, and access to Network Watcher. The AWS account must manage the public [atulkamble.in hosted zone](GUIDE.md#route-53-checks-and-recovery).
+
+**New lab** — choose an unused group and check regional pricing and capacity. Keep this group exclusive to the lab.
 
 ```bash
 export RG=myrg REGION=eastus VM_SIZE=Standard_B2s
 bash lab.sh deploy
 ```
 
-Deployment runs verification automatically. Wait for all four checks. Skip `verify` if deployment stopped before gateway creation. If a step fails, see [troubleshooting](GUIDE.md#troubleshooting). Check for billable resources before leaving.
+**Returning to a lab** — restore the original settings. If deployment completed, run `bash lab.sh verify` instead of deploying again. If it stopped early, [check your recovery options](GUIDE.md#troubleshooting). Changing the region does not move existing resources.
 
-### 4. Try the website
+**Checkpoint** — wait for `Both backends healthy` and either welcome message. Open the printed HTTP address. The script tests the gateway directly before any public DNS change.
 
-Open the **HTTP link printed by your deployment**. You should see `Welcome to vm1` or `Welcome to vm2`. This is a public HTTP site, so keep sensitive data off it.
-
-Try five separate requests. Can you identify the server that handled each one?
-
-```bash
-ip=$(az network public-ip show -g "$RG" -n gatewayip --query ipAddress -o tsv)
-for i in {1..5}; do curl -fsS --max-time 10 "http://$ip/"; done
-```
-
-The same server may answer more than once. Run `bash lab.sh verify` to check both servers again. Check public DNS separately after publication.
-
-#### Publish atulkamble.in subdomains on AWS Route 53
-
-Continue in this repository **after both Azure backends are healthy**. If you already deployed successfully, run `git pull --ff-only` and `bash lab.sh verify` with your original settings. Skip redeployment. For an incomplete lab, see [recovery steps](GUIDE.md#troubleshooting).
-
-Use a terminal with Azure CLI and AWS CLI signed in, plus `jq`, `dig` and `curl`. On macOS, install missing tools with `brew install awscli jq` if needed. Check `aws sts get-caller-identity` and confirm the account manages the public `atulkamble.in` zone. If upgrading from a previous version, run `unset DOMAIN ZONE`. Existing Azure DNS resources are left untouched until group cleanup.
-
-**Publish** the gateway IP in the existing `atulkamble.in` hosted zone.
+### 4. Publish the two names
 
 ```bash
 bash route53.sh publish
 ```
 
-Review the AWS account, hosted zone and three records. At the prompt type **CREATE atulkamble.in**. Existing conflicting records stop the entire change. Public DNS queries may incur charges.
+Review the account, zone and proposed changes. At the prompt type only **CREATE atulkamble.in** and press Enter. Wait for `Published`. The script refuses conflicting records.
 
-**Test** both hostnames after DNS propagation.
+| Record | Type | Purpose |
+| --- | --- | --- |
+| azure.atulkamble.in | A | Points to the Azure gateway IPv4 address |
+| app.atulkamble.in | CNAME | Points to azure.atulkamble.in |
+| _azure-lab.azure.atulkamble.in | TXT | Identifies the lab and IP for cleanup |
+
+### 5. Test the public website
 
 ```bash
 bash route53.sh verify
 ```
 
-Open `http://azure.atulkamble.in/` or `http://app.atulkamble.in/`. Expect the same Nginx welcome page as the IP test. HTTPS requires a certificate and an HTTPS listener.
+Expect both names to resolve to the gateway IP and return a welcome message. Try [azure.atulkamble.in](http://azure.atulkamble.in/) and [app.atulkamble.in](http://app.atulkamble.in/) over HTTP. HTTPS requires a certificate and listener.
 
-### 5. Clean up
+**Practice** — can you identify which VM answered each request?
 
-**If you published Route 53 records, remove them first.** Keep the same `RG`, subscription and AWS profile. Run this while the gateway IP still exists.
+```bash
+for i in {1..5}; do curl -fsS --max-time 10 http://app.atulkamble.in/; done
+```
+
+A server can answer more than once. Check [backend health](GUIDE.md#inspect-backend-health-and-security-rules) to confirm both are available. If the gateway IP works but the names fail, [check DNS](GUIDE.md#inspect-dns-and-send-a-request).
+
+### 6. Clean up
+
+**First remove published DNS records.** Skip this part only if no records were created. Keep the original subscription, group and AWS profile selected.
 
 ```bash
 bash route53.sh remove
 ```
 
-Type **DELETE atulkamble.in** after reviewing the proposed removal. Wait for success and at least 300 seconds for cached DNS answers to expire. If removal fails, [check the records](GUIDE.md#route-53-and-azure-dns) before releasing the IP.
+Review the changes and type only **DELETE atulkamble.in**. Wait for `Removed`, then allow at least **five minutes** for cached records to expire. If removal fails, [resolve the DNS issue](GUIDE.md#route-53-checks-and-recovery) before releasing the IP.
 
-**Then remove Azure resources.** Start here if you skipped Route 53.
+**Then delete the Azure lab.** Run this command on its own.
 
 ```bash
 bash lab.sh cleanup
 ```
 
-1. Review the list. **Cleanup deletes the entire resource group.**
-2. When the script asks for the group name, type only **myrg** (or your chosen name) and press Enter. Do not paste a command here.
-3. Wait for **Deleted myrg** and your normal terminal prompt. The script checks deletion automatically. If you see **Cancelled**, the resources remain billable. Repeat step 5 to try again.
+Review the list. **Every resource in the group will be deleted.** Type only the displayed group name, such as **myrg**, and press Enter. A pasted shell command cancels deletion. Wait for `Deleted myrg` before reusing the name. [Check interrupted cleanup](GUIDE.md#clean-up).
 
-To start over, return to step 3 and use `deploy`. Regional Network Watcher and local SSH keys may remain. In a new shell, restore your original subscription and group name before cleanup.
+## Project files
 
-## Explore the project
-
-- [Network diagram and troubleshooting](GUIDE.md) explains DNS, security rules, outbound internet access and backend health.
-- [lab.sh](lab.sh) creates, checks and deletes the lab.
-- [cloud-init.yaml](cloud-init.yaml) installs Nginx and puts the server name on each page.
-- [test.sh](test.sh) runs the demo. Use `bash test.sh` for offline tests of deployment, verification and cleanup safeguards.
+| File | What it does |
+| --- | --- |
+| [lab.sh](lab.sh) | Deploys, resumes, verifies and removes Azure resources |
+| [cloud-init.yaml](cloud-init.yaml) | Installs Nginx and writes each VM’s name to the page |
+| [route53.sh](route53.sh) | Publishes, verifies and removes the three lab records |
+| [test.sh](test.sh) | Runs the demo or offline regression tests with `bash test.sh`. Install jq for DNS change tests. |
+| [GUIDE.md](GUIDE.md) | Explains the architecture, access rules and recovery steps |
