@@ -6,26 +6,51 @@ Deploy two private Ubuntu servers behind a public Azure Application Gateway. Use
 
 ## Quick start
 
-Open [Azure Cloud Shell](https://shell.azure.com/) in Bash. You need an active subscription, quota for two VMs and permission to create resource groups, compute resources, networking resources and DNS zones, and to enable regional Network Watcher.
+Run each step in the same [Azure Cloud Shell](https://shell.azure.com/) window. Select **Bash**.
+
+### 1. Check your Azure subscription
+
+```bash
+az account show --query '{Subscription:name, ID:id}' -o table
+```
+
+Confirm this is the subscription you want to use. You need quota for two VMs and permission to create resource groups, VMs, networking resources and DNS zones, and enable Network Watcher.
+
+### 2. Download the project
 
 ```bash
 git clone https://github.com/atulkamble/azure-networking-project.git
 cd azure-networking-project
-az account show --query '{Subscription:name, ID:id}' -o table
 ```
 
-Check the subscription before continuing. If necessary, run `az account set --subscription "<subscription-id>"`. If you downloaded the GitHub ZIP, open the extracted directory containing [lab.sh](lab.sh) and [cloud-init.yaml](cloud-init.yaml) together.
+### 3. Deploy the lab
 
-Choose an unused group name. These are the script defaults. Keep your values for verification and cleanup, including when you start a new shell.
+Use an unused resource group name. Change `myrg` below if it already exists.
 
 ```bash
 export RG=myrg REGION=centralindia ZONE=example.com VM_SIZE=Standard_B1s
 bash lab.sh deploy
 ```
 
-Deployment creates the infrastructure and runs verification automatically. Azure CLI may generate an SSH key pair in `~/.ssh`. Neither VM has a public IP. Cloud-init installs Nginx and writes the VM hostname to its home page.
+Wait for the script to finish. It creates the resources and checks them automatically.
 
-A successful run prints a URL and a response such as `Welcome to vm2`. Open the printed IP address over HTTP in a browser. Either VM can answer.
+### 4. Open the website
+
+Look for a line like this in the terminal.
+
+```text
+Both backends healthy. http://203.0.113.10/ returned Welcome to vm2
+```
+
+Open the **actual HTTP link from your terminal**. You should see `Welcome to vm1` or `Welcome to vm2`. To repeat the checks at any time before cleanup, run `bash lab.sh verify`.
+
+### 5. Delete the lab when finished
+
+```bash
+bash lab.sh cleanup
+```
+
+Review the resources, then type the group name to confirm. **This deletes everything in that group.** If deployment failed partway through, clean up any resources it created.
 
 ## How traffic flows
 
