@@ -1,0 +1,7 @@
+#cloud-config
+package_update: true
+packages:
+  - nginx
+runcmd:
+  - echo "Welcome to $(hostname -s)" > /var/www/html/index.html
+  - systemctl enable --now nginx

@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+set -euo pipefail
+rg=${RG:-myrg}
+region=${REGION:-centralindia}
+zone=${ZONE:-example.com}
+tag=azure-networking-lab-v1
+
+die() { echo "$*" >&2; exit 1; }
+create() { az "$@" -g "$rg" -o none; }
+gateway_ip() {
+  az network public-ip show -g "$rg" -n gatewayip --query ipAddress -o tsv
+}
+check_group() {
+  local owner
+  owner=$(az group show -n "$rg" --query tags.lab -o tsv)
+  [[ $owner == "$tag" ]] || die "Missing lab tag on $rg"
+}
+deploy() {
+  [[ $(az group exists -n "$rg" -o tsv) == false ]] || die "Choose an unused RG"
+  az group create -n "$rg" -l "$region" --tags lab="$tag" -o none
+  echo "Creating network in $rg"
+  for pip in natip gatewayip; do
+    create network public-ip create -n "$pip" --sku Standard --allocation-method Static
+  done
+  create network nat gateway create -n mynat --public-ip-addresses natip
+  create network nsg create -n webnsg
+  create network nsg rule create --nsg-name webnsg -n GatewayHTTP --priority 100 \
+    --direction Inbound --access Allow --protocol Tcp --source-address-prefixes 10.0.1.0/24 --destination-port-ranges 80
+  create network nsg rule create --nsg-name webnsg -n DenyOtherInbound --priority 200 \
+    --direction Inbound --access Deny --protocol '*' --source-address-prefixes '*' --destination-port-ranges '*'
+  create network vnet create -n myvnet --address-prefixes 10.0.0.0/16 \
+    --subnet-name appgwsubnet --subnet-prefixes 10.0.1.0/24
+  create network vnet subnet create --vnet-name myvnet -n websubnet --address-prefixes 10.0.2.0/24 \
+    --network-security-group webnsg --nat-gateway mynat
+  az network watcher configure --locations "$region" --enabled true -o none
+  for i in 1 2; do
+    echo "Creating vm$i"
+    create vm create -n "vm$i" --image Ubuntu2204 --size "${VM_SIZE:-Standard_B1s}" \
+      --admin-username azureuser --generate-ssh-keys --vnet-name myvnet --subnet websubnet \
+      --private-ip-address "10.0.2.$((i+3))" --public-ip-address "" --nsg "" \
+      --custom-data "$(dirname "$0")/cloud-init.yaml"
+  done
+  echo "Creating Application Gateway"
+  create network application-gateway create -n mygateway --sku Standard_v2 --capacity 2 \
+    --vnet-name myvnet --subnet appgwsubnet --public-ip-address gatewayip \
+    --servers 10.0.2.4 10.0.2.5 --frontend-port 80 --http-settings-port 80 \
+    --http-settings-protocol Http --priority 100
+  create network dns zone create -n "$zone"
+  local ip
+  ip=$(gateway_ip)
+  create network dns record-set a add-record -z "$zone" -n www -a "$ip"
+  create network dns record-set cname set-record -z "$zone" -n app -c "www.$zone."
+  verify
+}
+flow() {
+  local result
+  result=$(az network watcher test-ip-flow -g "$rg" --vm vm1 --direction Inbound --protocol TCP \
+    --local "10.0.2.4:$1" --remote "$2:50000" --query access -o tsv)
+  [[ $result == "$3" ]] || die "Port $1 expected $3, got $result"
+  echo "Port $1 from $2 returned $result"
+}
+verify() {
+  check_group
+  local ip record count body
+  ip=$(gateway_ip)
+  record=$(az network dns record-set a show -g "$rg" -z "$zone" -n www --query 'aRecords[0].ipv4Address' -o tsv)
+  [[ -n $ip && $record == "$ip" ]] || die "DNS record differs from gateway IP"
+  flow 80 10.0.1.10 Allow
+  flow 22 8.8.8.8 Deny
+  for attempt in {1..30}; do
+    count=$(az network application-gateway show-backend-health -g "$rg" -n mygateway \
+      --query "length(backendAddressPools[].backendHttpSettingsCollection[].servers[] | [?health=='Healthy'])" -o tsv)
+    [[ $count == 2 ]] && break
+    sleep 10
+  done
+  [[ $count == 2 ]] || die "Only $count healthy backends"
+  body=$(curl --noproxy '*' -fsS --max-time 20 --resolve "www.$zone:80:$ip" "http://www.$zone/")
+  [[ $body =~ ^Welcome\ to\ vm[12]$ ]] || die "Unexpected response: $body"
+  echo "Both backends healthy. http://$ip/ returned $body"
+}
+
+case ${1:-} in
+  deploy|verify|cleanup) az account show --query '[name,id]' -o tsv ;;
+  *) die "Usage: bash lab.sh deploy|verify|cleanup" ;;
+esac
+case $1 in
+  deploy) deploy ;;
+  verify) verify ;;
+  cleanup)
+    check_group
+    az resource list -g "$rg" -o table
+    read -r -p "Type $rg to delete the entire group: " answer
+    [[ $answer == "$rg" ]] || die "Cancelled"
+    az group delete -n "$rg" --yes ;;
+esac
