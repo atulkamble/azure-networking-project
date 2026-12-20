@@ -16,7 +16,11 @@ check_group() {
   [[ $owner == "$tag" ]] || die "Missing lab tag on $rg"
 }
 deploy() {
-  [[ $(az group exists -n "$rg" -o tsv) == false ]] || die "Choose an unused RG"
+  local config
+  config="$(dirname "${BASH_SOURCE[0]}")/cloud-init.yaml"
+  [[ -s $config ]] || die "Download cloud-init.yaml alongside lab.sh before deploying."
+  [[ $(az group exists -n "$rg" -o tsv) == false ]] || die "Cannot create $rg. Check your subscription and choose an unused resource group."
+  echo "Deploying to $rg in $region. If deployment stops, check the group for billable resources."
   az group create -n "$rg" -l "$region" --tags lab="$tag" -o none
   echo "Creating network in $rg"
   for pip in natip gatewayip; do
@@ -38,13 +42,14 @@ deploy() {
     create vm create -n "vm$i" --image Ubuntu2204 --size "${VM_SIZE:-Standard_B1s}" \
       --admin-username azureuser --generate-ssh-keys --vnet-name myvnet --subnet websubnet \
       --private-ip-address "10.0.2.$((i+3))" --public-ip-address "" --nsg "" \
-      --custom-data "$(dirname "$0")/cloud-init.yaml"
+      --custom-data "$config"
   done
   echo "Creating Application Gateway"
   create network application-gateway create -n mygateway --sku Standard_v2 --capacity 2 \
     --vnet-name myvnet --subnet appgwsubnet --public-ip-address gatewayip \
     --servers 10.0.2.4 10.0.2.5 --frontend-port 80 --http-settings-port 80 \
     --http-settings-protocol Http --priority 100
+  echo "Setting up DNS records in $zone"
   create network dns zone create -n "$zone"
   local ip
   ip=$(gateway_ip)
@@ -65,22 +70,29 @@ verify() {
   ip=$(gateway_ip)
   record=$(az network dns record-set a show -g "$rg" -z "$zone" -n www --query 'aRecords[0].ipv4Address' -o tsv)
   [[ -n $ip && $record == "$ip" ]] || die "DNS record differs from gateway IP"
+  echo "1. DNS record: www.$zone points to gateway $ip"
+  echo "2. Network Watcher: expect gateway HTTP (80) to pass and internet SSH (22) to be blocked."
   flow 80 10.0.1.10 Allow
   flow 22 8.8.8.8 Deny
+  echo "3. Application Gateway: checking both web servers."
   for attempt in {1..30}; do
     count=$(az network application-gateway show-backend-health -g "$rg" -n mygateway \
       --query "length(backendAddressPools[].backendHttpSettingsCollection[].servers[] | [?health=='Healthy'])" -o tsv)
     [[ $count == 2 ]] && break
+    echo "$count of 2 healthy. Checking again in 10 seconds."
     sleep 10
   done
-  [[ $count == 2 ]] || die "Only $count healthy backends"
+  [[ $count == 2 ]] || die "Only $count healthy backends. Check Nginx, then run bash lab.sh verify."
+  echo "4. HTTP: requesting the page through the gateway."
   body=$(curl --noproxy '*' -fsS --max-time 20 --resolve "www.$zone:80:$ip" "http://www.$zone/")
   [[ $body =~ ^Welcome\ to\ vm[12]$ ]] || die "Unexpected response: $body"
   echo "Both backends healthy. http://$ip/ returned $body"
 }
 
 case ${1:-} in
-  deploy|verify|cleanup) az account show --query '[name,id]' -o tsv ;;
+  deploy|verify|cleanup)
+    command -v az >/dev/null || die "Open Azure Cloud Shell in Bash, or run bash test.sh demo offline."
+    az account show --query '[name,id]' -o tsv ;;
   *) die "Usage: bash lab.sh deploy|verify|cleanup" ;;
 esac
 case $1 in
