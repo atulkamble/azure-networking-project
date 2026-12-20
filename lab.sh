@@ -19,7 +19,9 @@ deploy() {
   local config
   config="$(dirname "${BASH_SOURCE[0]}")/cloud-init.yaml"
   [[ -s $config ]] || die "Download cloud-init.yaml alongside lab.sh before deploying."
-  [[ $(az group exists -n "$rg" -o tsv) == false ]] || die "Cannot create $rg. Check your subscription and choose an unused resource group."
+  local exists
+  exists=$(az group exists -n "$rg" -o tsv)
+  [[ $exists == false ]] || die "Cannot create $rg. The group already exists. Changing REGION does not move it. Choose an unused RG or run bash lab.sh cleanup for the old lab. Skip verify until deployment completes."
   echo "Deploying to $rg in $region. If deployment stops, check the group for billable resources."
   az group create -n "$rg" -l "$region" --tags lab="$tag" -o none
   echo "Creating network in $rg"
@@ -87,7 +89,9 @@ flow() {
 }
 verify() {
   check_group
-  local ip record count body
+  local ip record count body zones
+  zones=$(az network dns zone list -g "$rg" --query '[].name' -o tsv)
+  grep -Fxiq -- "$zone" <<< "$zones" || die "Missing DNS zone $zone in $rg. Check RG and ZONE. If deployment stopped early, resolve that error before running verify."
   ip=$(gateway_ip)
   record=$(az network dns record-set a show -g "$rg" -z "$zone" -n www --query 'aRecords[0].ipv4Address' -o tsv)
   [[ -n $ip && $record == "$ip" ]] || die "DNS record differs from gateway IP"
@@ -123,7 +127,13 @@ case $1 in
   cleanup)
     check_group
     az resource list -g "$rg" -o table
-    read -r -p "Type $rg to delete the entire group: " answer
-    [[ $answer == "$rg" ]] || die "Cancelled"
-    az group delete -n "$rg" --yes ;;
+    echo "WARNING: This deletes the entire group $rg and all resources listed above."
+    echo "Enter only the group name below. Any other input cancels. Do not paste a shell command."
+    IFS= read -r -p "Type $rg and press Enter: " answer || die "Cancelled. No deletion requested."
+    [[ $answer == "$rg" ]] || die "Cancelled. Nothing deleted. Run bash lab.sh cleanup again and type only $rg at the prompt."
+    echo "Deleting $rg. Wait for confirmation before deploying again."
+    az group delete -n "$rg" --yes
+    remaining=$(az group exists -n "$rg" -o tsv)
+    [[ $remaining == false ]] || die "Deletion not confirmed. Check az group exists -n $rg before reusing the name."
+    echo "Deleted $rg. You can now run bash lab.sh deploy." ;;
 esac

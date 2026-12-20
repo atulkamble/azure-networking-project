@@ -82,6 +82,12 @@ bash lab.sh resume
 
 Use this only for the tagged lab that stopped at Network Watcher. The script checks the region, web subnet and absence of VMs before continuing. It reuses the network and any existing regional watcher. A new watcher goes into the lab group. Remaining resources incur charges. Run `bash lab.sh cleanup` when finished or if abandoning the lab.
 
+### Changing region after SkuNotAvailable
+
+If Azure rejected the size before creating vm1, you can change `VM_SIZE` and run `bash lab.sh resume` in the same region with the original settings. If switching regions, [clean up](#clean-up) the previous group first or use an unused name. A separate group leaves the old resources billable.
+
+After confirmed deletion, follow [step 3](README.md#3-deploy-in-azure) for a fresh deployment. The example explicitly selects East US and Standard_B2s. Without environment variables the script still defaults to Central India and Standard_B1s. A missing DNS zone after a failed VM deployment is expected. Resolve the VM error first.
+
 ### Other issues
 
 | Symptom | Next step |
@@ -94,10 +100,18 @@ Use this only for the tagged lab that stopped at Network Watcher. The script che
 
 ## Clean up
 
+Run this command by itself in the project folder with the original subscription and group selected.
+
 ```bash
 bash lab.sh cleanup
+```
+
+Review the resource list. **Every resource in the group will be deleted.** At the confirmation prompt, type only the displayed name (for example, **myrg**) and press Enter. A shell command here cancels cleanup. If canceled, start cleanup again.
+
+Wait for the deletion confirmation. If interrupted, run this separate check at your normal terminal prompt.
+
+```bash
 az group exists -n "$RG"
 ```
 
-Review the resource list before typing the group name. **Cleanup deletes the entire group**, including any unrelated resources added later. A result of `false` confirms removal. Regional Network Watcher can remain enabled outside the group. Local SSH keys also remain.
-
+Only `false` confirms removal. Regional Network Watcher and local SSH keys may remain.

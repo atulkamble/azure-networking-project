@@ -3,9 +3,10 @@ set -eu
 cd "$(dirname "$0")"
 # Keep simulated commands inside this process, even when Azure CLI is installed.
 export RG=myrg REGION=centralindia ZONE=example.com
-unset WATCHER VM_COUNT EXISTS TAG HTTP_FLOW RECORD PAGE
+unset ZONES WATCHER VM_COUNT EXISTS TAG HTTP_FLOW RECORD PAGE
 az() {
   case "$*" in
+    'network dns zone list '*) echo "${ZONES-example.com}" ;;
     'group exists '*) echo "${EXISTS:-false}" ;;
     'group show '*'--query location '*) echo centralindia ;;
     'network vnet subnet show '*) return 0 ;;
@@ -56,6 +57,10 @@ HTTP_FLOW=Deny expect_failure 'Port 80 expected Allow' verify
 RECORD=192.0.2.9 expect_failure 'DNS record differs' verify
 PAGE=wrong expect_failure 'Unexpected response' verify
 TAG=other expect_failure 'Missing lab tag' cleanup <<< myrg
+ZONES='' expect_failure 'Missing DNS zone' verify
 expect_failure 'Cancelled' cleanup <<< wrong
-[[ $(run_lab cleanup <<< myrg) == *'Simulated deletion'* ]]
+expect_failure 'Nothing deleted' cleanup <<< 'az group wait --name myrg --deleted'
+expect_failure 'Cancelled' cleanup </dev/null
+EXISTS=true expect_failure 'Deletion not confirmed' cleanup <<< myrg
+[[ $(run_lab cleanup <<< myrg) == *'Simulated deletion'*'Deleted myrg.'* ]]
 echo 'All offline checks passed.'

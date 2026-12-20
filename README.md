@@ -42,6 +42,8 @@ Read the four numbered checks. The demo uses simulated responses. The sample IP 
 
 ### 3. Deploy in Azure
 
+**Switching regions after a failed deployment?** [Clean up the previous lab](#5-clean-up) first if you want to reuse its group name. Changing `REGION` leaves existing resources in place. East US and Standard_B2s are examples. Check pricing and quota for your subscription. Capacity can change.
+
 In Azure Cloud Shell, repeat step 1 if you switched terminals. Check which subscription will be billed.
 
 ```bash
@@ -51,11 +53,11 @@ az account show --query '{Subscription:name, ID:id}' -o table
 You need quota for two VMs and permission to create resource groups, networking resources, DNS zones and VMs, and enable Network Watcher. Choose an unused group name. Keep the group exclusively for this lab.
 
 ```bash
-export RG=myrg REGION=centralindia ZONE=example.com VM_SIZE=Standard_B1s
+export RG=myrg REGION=eastus ZONE=example.com VM_SIZE=Standard_B2s
 bash lab.sh deploy
 ```
 
-Wait for the four checks to finish. If a step fails, see [troubleshooting](GUIDE.md#troubleshooting). Check for billable resources before leaving.
+Deployment runs verification automatically. Wait for all four checks. Skip `verify` if deployment stopped before DNS setup. If a step fails, see [troubleshooting](GUIDE.md#troubleshooting). Check for billable resources before leaving.
 
 ### 4. Try the website
 
@@ -76,13 +78,11 @@ The same server may answer more than once. Run `bash lab.sh verify` to check bot
 bash lab.sh cleanup
 ```
 
-Review the listed resources. Type the group name to confirm **deletion of the entire group**. Then check that Azure returns `false`.
+1. Review the list. **Cleanup deletes the entire resource group.**
+2. When the script asks for the group name, type only **myrg** (or your chosen name) and press Enter. Do not paste a command here.
+3. Wait for **Deleted myrg** and your normal terminal prompt. The script checks deletion automatically. If you see **Cancelled**, the resources remain billable. Repeat step 5 to try again.
 
-```bash
-az group exists -n "$RG"
-```
-
-Regional Network Watcher and local SSH keys may remain. If you reopen Cloud Shell, restore the same subscription and variables from step 3 before cleanup.
+To start over, return to step 3 and use `deploy`. Regional Network Watcher and local SSH keys may remain. In a new shell, restore your original subscription and group name before cleanup.
 
 ## Explore the project
 
